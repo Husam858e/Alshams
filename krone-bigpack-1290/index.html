@@ -539,6 +539,7 @@ table.kt{width:100%;border-collapse:collapse;font-size:13px;min-width:720px}
     <canvas id="gl" tabindex="0" aria-label="مجسم ثلاثي الأبعاد للكبّاسة، اسحب للتدوير"></canvas>
     <div class="ov-top">
       <div class="ov-group" id="views" role="group" aria-label="زاوية النظر">
+        <button type="button" id="cineBtn" aria-pressed="false">سينمائي</button>
         <button type="button" data-view="iso">منظور</button>
         <button type="button" data-view="side">جانبي</button>
         <button type="button" data-view="front">أمامي</button>
@@ -1774,7 +1775,7 @@ function applySky(){
   dirty();
 }
 applySky();
-document.addEventListener('themechange',applySky);
+document.addEventListener('themechange',()=>{applySky(); if(cine)applyCine();});
 
 /* ═══════════ القوام (Textures) تُرسم بالكود ═══════════ */
 let seed=11;
@@ -3568,14 +3569,14 @@ lazyPart(()=>{
   const g=pg('01-12'), {D,zA,zB}=PUD, p=0.01905;
   add(rb(0.12,0.12,0.12,0.015),M.paintDark,g,D[0],D[1],1.09); add(cyl(0.018,0.13,'z',10),M.steel,g,D[0],D[1],1.17);
   cardan([1.0,0.8,0.79],[D[0]-0.06,D[1],1.07],g,0.016,'pu');
-  for(const [zz,n] of [[zA,13],[zB,13]])add(sprocketG(n,p,0.008),M.steel,g,D[0],D[1],zz);
+  const ds=pivot(g,'puD',D[0],D[1],zA); for(const [zz,n] of [[zA,13],[zB,13]])add(sprocketG(n,p,0.008),M.steel,ds,0,0,zz-zA);
   const rs=pivot(g,'reel',REEL.x,REEL.y,zA); add(sprocketG(40,p,0.008),M.steel,rs); add(cyl(0.045,0.03,'z',16),M.cast,rs,0,0,-0.02);
   const as=pivot(g,'auger',1.3+PU,0.6,zB); add(sprocketG(25,p,0.008),M.steel,as); add(cyl(0.035,0.03,'z',14),M.cast,as,0,0,-0.02);
   const r1=pcd(40,p), r2=pcd(13,p), r3=pcd(25,p);
   KNOT.puChain=chainRun([REEL.x,REEL.y],r1,D,r2,zA,p,M.steelDark,g);
   KNOT.auChain=chainRun([1.3+PU,0.6],r3,D,r2,zB,p,M.steelDark,g);
   /* شادّ السلسلة: ذراع ببكرة مسننة ونابض */
-  add(sprocketG(13,p,0.008),M.steel,g,1.536,0.589,zA); add(segG([1.536,0.589],[1.62,0.7],0.025,0.008),M.paint,g,0,0,zA+0.012); add(cyl(0.012,0.02,'z',8),M.steelDark,g,1.62,0.7,zA+0.012);
+  const ti=pivot(g,'puIdle',1.536,0.589,zA); add(sprocketG(13,p,0.008),M.steel,ti); add(segG([1.536,0.589],[1.62,0.7],0.025,0.008),M.paint,g,0,0,zA+0.012); add(cyl(0.012,0.02,'z',8),M.steelDark,g,1.62,0.7,zA+0.012);
   add(coilG([1.6,0.67,zA+0.012],[1.68,0.58,zA+0.012],0.0086,0.0014,7,40),M.chrome,g);
   ex(g,'01-12',[1.9,0,0.3],2);
   /* قابض الحماية بالسقاطة على عمود الإدارة */
@@ -4028,7 +4029,7 @@ function goView(k,d){
   const box=XM.on&&XM.root?new THREE.Box3().setFromObject(XM.root):XM.refBox;
   flyTo(t,t.clone().addScaledVector(dir,Math.max(off.length()*0.7,fitDist(t,dir,box))),d);
 }
-$$('#views button').forEach(b=>b.addEventListener('click',()=>goView(b.dataset.view)));
+$$('#views button[data-view]').forEach(b=>b.addEventListener('click',()=>goView(b.dataset.view)));
 
 /* ═══════════ علامة القطع التي لا شكل منفصلاً لها ═══════════ */
 const marker=new THREE.Group();
@@ -6082,6 +6083,8 @@ async function makeComposer(){
   gtao.overrideVisibility=function(){const c=this._visibilityCache; this.scene.traverse(o=>{c.set(o,o.visible); const m=o.material; if(o.isPoints||o.isLine||o.isSprite||(o.isMesh&&m&&!Array.isArray(m)&&m.transparent&&(m.opacity<0.6||m.depthWrite===false)))o.visible=false;});};
   composer.addPass(gtao);
   composer.addPass(new OutputPass());
+  const {ShaderPass}=await import('three/addons/postprocessing/ShaderPass.js');
+  gradePass=new ShaderPass(GRADE); gradePass.enabled=cine; composer.addPass(gradePass);
   resize(); dirty();
 }
 function resize(){
@@ -6090,9 +6093,69 @@ function resize(){
   if(composer){composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(w,h);}
   dirty();
 }
+/* ═══ الوضع السينمائي: سماء HDR مولّدة + تصحيح ألوان + ضبابية حركة الكاميرا ═══ */
+let cine=false, hdrSky=null, hdrEnv=null, plainEnv=null, gradePass=null, blurLeft=false;
+const prevProj=new THREE.Vector3(), prevTgt=new THREE.Vector3(); let havePrev=false;
+function makeHdrSky(){
+  const W=1024,H=512,d=new Float32Array(W*H*4);
+  const sd=new THREE.Vector3(7,11,8).normalize();
+  const hash=(x,y)=>{const n=Math.sin(x*127.1+y*311.7)*43758.5453; return n-Math.floor(n);};
+  const noise=(x,y)=>{const i=Math.floor(x),j=Math.floor(y); let f=x-i,g=y-j; f=f*f*(3-2*f); g=g*g*(3-2*g);
+    return (hash(i,j)*(1-f)+hash(i+1,j)*f)*(1-g)+(hash(i,j+1)*(1-f)+hash(i+1,j+1)*f)*g;};
+  const mix=(a,b,t)=>a+(b-a)*t;
+  for(let y=0;y<H;y++){ const el=((y+0.5)/H-0.5)*PI, cy=Math.cos(el), dy=Math.sin(el);
+    for(let x=0;x<W;x++){ const az=((x+0.5)/W-0.5)*2*PI, dx=cy*Math.cos(az), dz=cy*Math.sin(az);
+      let r,g,b;
+      if(dy>0){ const t=Math.pow(dy,0.45); r=mix(0.85,0.16,t); g=mix(0.82,0.32,t); b=mix(0.78,0.68,t);
+        const u=dx/(dy+0.18)*2.2, v=dz/(dy+0.18)*2.2;
+        let c=noise(u,v)*0.55+noise(u*2.1,v*2.1)*0.28+noise(u*4.3,v*4.3)*0.17;
+        c=Math.max(0,Math.min(1,(c-0.5)*3.2))*Math.min(1,dy*7);
+        r=mix(r,1.15,c); g=mix(g,1.1,c); b=mix(b,1.05,c);
+        const a=Math.max(0,dx*sd.x+dy*sd.y+dz*sd.z), glow=Math.pow(a,64)*1.6+Math.pow(a,2000)*40;
+        r+=glow; g+=glow*0.9; b+=glow*0.72;
+      } else { const t=Math.min(1,-dy*4); r=mix(0.55,0.2,t); g=mix(0.48,0.15,t); b=mix(0.36,0.09,t); }
+      const k=(y*W+x)*4; d[k]=r; d[k+1]=g; d[k+2]=b; d[k+3]=1;
+    }
+  }
+  const t=new THREE.DataTexture(d,W,H,THREE.RGBAFormat,THREE.FloatType);
+  t.mapping=THREE.EquirectangularReflectionMapping; t.colorSpace=THREE.LinearSRGBColorSpace;
+  t.magFilter=t.minFilter=THREE.LinearFilter; t.needsUpdate=true; return t;
+}
+const GRADE={
+  uniforms:{tDiffuse:{value:null},vel:{value:new THREE.Vector2()}},
+  vertexShader:'varying vec2 vU; void main(){vU=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader:`uniform sampler2D tDiffuse; uniform vec2 vel; varying vec2 vU;
+  void main(){
+    vec3 c=vec3(0.); for(int i=0;i<12;i++){c+=texture2D(tDiffuse,vU+vel*(float(i)/11.-.5)).rgb;} c/=12.;
+    float l=dot(c,vec3(.2126,.7152,.0722));
+    c=mix(vec3(l),c,1.12);                                   /* تشبّع */
+    c=mix(c,c*c*(3.-2.*c),.22);                              /* تباين */
+    c*=mix(vec3(.95,.99,1.06),vec3(1.05,1.01,.94),smoothstep(.15,.85,l)); /* ظلال باردة وإضاءة دافئة */
+    vec2 q=vU-.5; c*=1.-dot(q,q)*.45;                        /* تعتيم الأطراف */
+    gl_FragColor=vec4(c,1.);
+  }`};
+function applyCine(){
+  if(cine){
+    if(!hdrSky){hdrSky=makeHdrSky(); hdrEnv=pmrem.fromEquirectangular(hdrSky).texture; plainEnv=scene.environment;}
+    scene.environment=hdrEnv; scene.background=hdrSky; if(scene.fog)scene.fog.color.setRGB(0.6,0.52,0.42);
+  } else { if(scene.fog)scene.fog.color.set(cssVar('--sky-bot')||'#56636a'); if(plainEnv)scene.environment=plainEnv; if(skyTex)scene.background=skyTex; }
+  if(gradePass)gradePass.enabled=cine;
+  havePrev=false; const b=$('#cineBtn'); b.setAttribute('aria-pressed',String(cine)); b.classList.toggle('on',cine); dirty();
+}
+/* مقدار حركة الكاميرا بين إطارين على الشاشة */
+function motionBlur(){
+  if(!gradePass||!cine)return;
+  const v=gradePass.uniforms.vel.value; v.set(0,0);
+  if(havePrev){ camera.updateMatrixWorld(); const now=prevTgt.clone().project(camera);
+    v.set((now.x-prevProj.x)*0.25,(now.y-prevProj.y)*0.25); v.clampLength(0,0.03); if(v.length()<0.0008)v.set(0,0); }
+  camera.updateMatrixWorld(); prevTgt.copy(controls.target); 
+  prevTgt.add(new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,2).multiplyScalar(-2));
+  prevProj.copy(prevTgt).project(camera); havePrev=true; blurLeft=v.length()>0;
+}
+$('#cineBtn').addEventListener('click',()=>{cine=!cine; applyCine();});
 function draw(){
   if(BENCH.on){renderer.render(BENCH.scene,camera); return;}
-  if(aoOn){if(composer){try{composer.render(); return;}catch(e){aoOn=false;}} else if(!aoLoading){aoLoading=true; makeComposer().catch(()=>{aoOn=false;});}}
+  if(aoOn||cine){if(composer){try{gtao.enabled=aoOn; motionBlur(); composer.render(); return;}catch(e){console.error(e); aoOn=false; cine=false; applyCine();}} else if(!aoLoading){aoLoading=true; makeComposer().catch(e=>{console.error(e); aoOn=false; cine=false; applyCine();});}}
   renderer.render(scene,camera);
 }
 new ResizeObserver(resize).observe(stage);
@@ -6299,9 +6362,9 @@ const Sim=(function(){
   function visuals(){
     setMech(S.phi);
     setVfs(S.phi-0.25-2.15*PI,!!S.feed);
-    setRot('reel','z',S.reel); setRot('rotor','z',-S.rotor); setRot('feed','z',-S.rotor*1.3); setRot('press','z',-S.ground/0.1); setRot('auger','z',S.reel*0.8);
+    setRot('reel','z',S.reel); setRot('rotor','z',-S.rotor); setRot('feed','z',-S.rotor*1.3); setRot('press','z',-S.ground/0.1); setRot('auger','z',S.reel*1.6); {const wD=S.reel*pcd(40,0.01905)/pcd(13,0.01905); setRot('puD','z',wD); setRot('puIdle','z',-wD);} /* Z40/Z13 ثم Z13/Z25 */
     setRot('fly','x',S.fly); setRot('wheel','z',-S.wheel); setRot('fan','y',S.fan); setRot('pulL','z',-S.rotor); setRot('pulS','z',-S.rotor*BELT.rL/BELT.rS);
-    if(innerOn){runChain(KNOT.puChain,-S.reel*pcd(40,0.01905)); runChain(KNOT.auChain,-S.reel*0.8*pcd(25,0.01905)); M.belt.map.offset.x=-(S.rotor*BELT.rL/2.9*60)%1;
+    if(innerOn){runChain(KNOT.puChain,-S.reel*pcd(40,0.01905)); runChain(KNOT.auChain,-S.reel*pcd(40,0.01905)); M.belt.map.offset.x=-(S.rotor*BELT.rL/2.9*60)%1;
       for(const sp of SPIN)sp.g.rotation.x=sp.key==='pto'?S.fly*0.86:sp.key==='side'?S.phi*5.67:S.rotor*2;}
     setKnot(S.knot); setRot('star','z',-(S.pushed+S.shift)/0.18);
     const fillF=clamp(S.pre/cmax(targetRho()),0,1.4);
@@ -6530,7 +6593,7 @@ function loop(){
   if(mode==='operate'){Sim.frame(dt); act=true;}
   if(L.sel.size&&!reduceMotion){pulseT+=dt; const k=0.12+0.24*(0.5+0.5*Math.sin(pulseT*4)); hlCache.forEach(m=>{m.emissiveIntensity=k;}); act=true;}
   if(marker.visible){pulseT+=dt*0.2; marker.scale.setScalar(1+0.25*Math.sin(pulseT*5)); mk2.lookAt(camera.position); act=true;}
-  if(act||needsRender){const t0=performance.now(); draw(); needsRender=false; updateLabel(); adapt(performance.now()-t0+dt*0);}
+  if(act||needsRender){const t0=performance.now(); draw(); needsRender=blurLeft&&cine; blurLeft=false; updateLabel(); adapt(performance.now()-t0+dt*0);}
 }
 
 renderTree();
