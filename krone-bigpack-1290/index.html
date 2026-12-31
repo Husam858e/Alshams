@@ -3594,7 +3594,8 @@ lazyPart(()=>{
   const g=pg('03-04');
   /* المسار المجزأ: المجرى الخارجي لأذرع الحزم، والداخلي لشوكة التغذية حين لا تغذي؛ يلتقيان خارج شوط التغذية،
      ويتباعدان فيه فيصير المجرى أعرض (الحافة الخارجية من المسار الخارجي، والداخلية من المسار الداخلي) */
-  const grooveRing=(d,n)=>{const p=[]; for(let i=0;i<n;i++){const w=i/n*TAU, q=vfsGroove(w,d>0), rx=q[0]-VFSC.x, ry=q[1]-VFSC.y, l=Math.hypot(rx,ry); p.push([q[0]+rx/l*d,q[1]+ry/l*d]);} return p;};
+  /* الجداران على العمودي على خط المجرى، لا على نصف القطر، وإلا ضاق المجرى في المنحدرات واحتكت البكرة */
+  const grooveRing=(d,n)=>{const p=[]; for(let i=0;i<n;i++){const w=i/n*TAU, out=d>0, q=vfsGroove(w,out), a=vfsGroove(w-1e-4,out), b=vfsGroove(w+1e-4,out), nx=b[1]-a[1], ny=a[0]-b[0], l=Math.hypot(nx,ny); p.push([q[0]+nx/l*d,q[1]+ny/l*d]);} return p;};
   const outer=shape2(roundRectPts(VFSC.x-0.3,VFSC.y-0.225,VFSC.x+0.3,VFSC.y+0.225,0.06)), hole=new THREE.Path(grooveRing(0.04,72).map(p=>new THREE.Vector2(p[0],p[1])));
   outer.holes.push(hole);
   const plateG=new THREE.ExtrudeGeometry(outer,{depth:0.022,bevelEnabled:false,curveSegments:8}), islG=new THREE.ExtrudeGeometry(shape2(grooveRing(-0.04,72)),{depth:0.022,bevelEnabled:false});
